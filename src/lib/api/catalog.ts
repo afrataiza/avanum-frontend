@@ -58,22 +58,27 @@ function writeSessionCache<T>(key: string, value: T) {
 }
 
 export const catalogApi = {
-  async search(query: string): Promise<BookSearchResult> {
+  async search(
+    query: string,
+    options: { startIndex?: number; maxResults?: number } = {},
+  ): Promise<BookSearchResult> {
+    const startIndex = Math.max(0, Math.floor(options.startIndex ?? 0))
+    const maxResults = Math.min(40, Math.max(1, Math.floor(options.maxResults ?? 20)))
     const normalizedQuery = normalizeQuery(query)
     if (!normalizedQuery) {
       return apiRequest<BookSearchResult>('books-search', {
         authenticated: false,
-        query: { q: query },
+        query: { q: query, startIndex, maxResults },
       })
     }
 
-    const cacheKey = `search:${normalizedQuery}`
+    const cacheKey = `search:${normalizedQuery}:start=${startIndex}:size=${maxResults}`
     const cached = readSessionCache<BookSearchResult>(cacheKey, SEARCH_CACHE_TTL_MS)
     if (cached) return cached
 
     const result = await apiRequest<BookSearchResult>('books-search', {
       authenticated: false,
-      query: { q: query },
+      query: { q: query, startIndex, maxResults },
     })
     writeSessionCache(cacheKey, result)
     return result

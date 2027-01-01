@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { FormEvent } from 'react'
 import { catalogApi } from '@/lib/api/catalog'
@@ -97,21 +97,6 @@ function BookmarkIcon({ filled = false }: { filled?: boolean }) {
   )
 }
 
-function ShareIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      className="h-5 w-5 fill-none stroke-current stroke-[1.8]"
-    >
-      <circle cx="18" cy="5" r="2.5" />
-      <circle cx="6" cy="12" r="2.5" />
-      <circle cx="18" cy="19" r="2.5" />
-      <path d="m8.3 10.8 7.4-4.5M8.3 13.2l7.4 4.5" strokeLinecap="round" />
-    </svg>
-  )
-}
-
 function BookCover({
   book,
   className = '',
@@ -157,118 +142,6 @@ function BookResultCard({ book, onOpen }: { book: Book; onOpen: () => void }) {
   )
 }
 
-function wrapText(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
-  const words = text.split(' ')
-  const lines: string[] = []
-  let line = ''
-
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word
-    if (context.measureText(candidate).width <= maxWidth) {
-      line = candidate
-    } else if (line) {
-      lines.push(line)
-      line = word
-    } else {
-      lines.push(word)
-      line = ''
-    }
-  }
-
-  if (line) lines.push(line)
-  return lines
-}
-
-async function loadCoverImage(url: string) {
-  const response = await fetch(url, { mode: 'cors' })
-  if (!response.ok) throw new Error('Cover unavailable')
-
-  const blob = await response.blob()
-  return createImageBitmap(blob)
-}
-
-async function generateBookShareImage(book: Book) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 1080
-  canvas.height = 1350
-
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Canvas unavailable')
-
-  context.fillStyle = '#121416'
-  context.fillRect(0, 0, canvas.width, canvas.height)
-
-  const accent = '#C8A96B'
-  const content = '#E8E0CF'
-  const muted = '#A9ACA5'
-
-  if (book.coverUrl) {
-    const image = await loadCoverImage(book.coverUrl)
-    const coverWidth = 420
-    const coverHeight = 600
-    const x = (canvas.width - coverWidth) / 2
-    const y = 90
-
-    context.save()
-    context.beginPath()
-    context.roundRect(x, y, coverWidth, coverHeight, 18)
-    context.clip()
-    context.drawImage(image, x, y, coverWidth, coverHeight)
-    context.restore()
-    image.close()
-  }
-
-  context.textAlign = 'center'
-  context.fillStyle = content
-  context.font = '600 52px "Cormorant Garamond", Georgia, serif'
-
-  const titleLines = wrapText(context, book.title, 900)
-  titleLines.slice(0, 3).forEach((line, index) => {
-    context.fillText(line, canvas.width / 2, 790 + index * 62)
-  })
-
-  context.fillStyle = muted
-  context.font = '400 30px Inter, sans-serif'
-  const author = book.authors.length ? book.authors.join(', ') : 'Autor desconhecido'
-  context.fillText(author, canvas.width / 2, 995)
-
-  context.strokeStyle = accent
-  context.globalAlpha = 0.45
-  context.setLineDash([8, 12])
-  context.beginPath()
-  context.moveTo(90, 1080)
-  context.lineTo(990, 1080)
-  context.stroke()
-  context.globalAlpha = 1
-  context.setLineDash([])
-
-  context.strokeStyle = accent
-  context.lineWidth = 4
-  context.beginPath()
-  context.arc(475, 1190, 28, 0, Math.PI * 2)
-  context.stroke()
-
-  context.fillStyle = accent
-  context.beginPath()
-  context.moveTo(475, 1168)
-  context.lineTo(481, 1190)
-  context.lineTo(475, 1212)
-  context.lineTo(469, 1190)
-  context.closePath()
-  context.fill()
-
-  context.textAlign = 'left'
-  context.font = '600 36px Inter, sans-serif'
-  context.fillText('Avanum', 525, 1202)
-
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob)
-      else reject(new Error('Image generation failed'))
-    }, 'image/png')
-  })
-}
-
 type SearchStatus = 'idle' | 'loading' | 'success' | 'empty' | 'error'
 
 export function ExplorePage() {
@@ -279,34 +152,84 @@ export function ExplorePage() {
   const [total, setTotal] = useState(0)
   const [status, setStatus] = useState<SearchStatus>(searchParams.get('q') ? 'loading' : 'idle')
   const [error, setError] = useState<string | null>(null)
+  const [isLoadingMore, setIsLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+  const [hasMore, setHasMore] = useState(false)
+  const requestId = useRef(0)
 
   const search = async (value: string) => {
     const normalizedQuery = value.trim()
+    const currentRequest = ++requestId.current
     setQuery(value)
     setSearchParams(normalizedQuery ? { q: normalizedQuery } : {})
     setError(null)
+    setLoadMoreError(null)
+    setIsLoadingMore(false)
 
     if (!normalizedQuery) {
       setResults([])
       setTotal(0)
+      setHasMore(false)
       setStatus('idle')
       return
     }
 
+    setResults([])
+    setTotal(0)
+    setHasMore(false)
     setStatus('loading')
 
     try {
-      const response = await catalogApi.search(normalizedQuery)
+      const response = await catalogApi.search(normalizedQuery, { startIndex: 0, maxResults: 20 })
+      if (currentRequest !== requestId.current) return
+
       setResults(response.items)
       setTotal(response.total)
+      setHasMore(response.items.length > 0 && response.items.length < response.total)
       setStatus(response.items.length ? 'success' : 'empty')
     } catch (cause) {
-      setResults([])
-      setTotal(0)
+      if (currentRequest !== requestId.current) return
       setStatus('error')
       setError(
         cause instanceof ApiError ? cause.message : 'Não foi possível buscar os livros agora.',
       )
+    }
+  }
+
+  const loadMore = async () => {
+    const normalizedQuery = query.trim()
+    if (!normalizedQuery || isLoadingMore || !hasMore) return
+
+    const currentRequest = requestId.current
+    const startIndex = results.length
+    setIsLoadingMore(true)
+    setLoadMoreError(null)
+
+    try {
+      const response = await catalogApi.search(normalizedQuery, {
+        startIndex,
+        maxResults: 20,
+      })
+      if (currentRequest !== requestId.current) return
+
+      const existingIds = new Set(results.map((book) => book.id))
+      const nextItems = response.items.filter((book) => !existingIds.has(book.id))
+      setResults((current) => [...current, ...nextItems])
+      setTotal(response.total)
+      setHasMore(
+        response.items.length > 0 &&
+          startIndex + response.items.length < response.total &&
+          nextItems.length > 0,
+      )
+    } catch (cause) {
+      if (currentRequest !== requestId.current) return
+      setLoadMoreError(
+        cause instanceof ApiError
+          ? cause.message
+          : 'Não foi possível carregar mais livros agora.',
+      )
+    } finally {
+      if (currentRequest === requestId.current) setIsLoadingMore(false)
     }
   }
 
@@ -315,21 +238,19 @@ export function ExplorePage() {
     if (!initialQuery) return
 
     let active = true
+    const currentRequest = ++requestId.current
 
     catalogApi
-      .search(initialQuery)
+      .search(initialQuery, { startIndex: 0, maxResults: 20 })
       .then((response) => {
-        if (!active) return
-
+        if (!active || currentRequest !== requestId.current) return
         setResults(response.items)
         setTotal(response.total)
+        setHasMore(response.items.length > 0 && response.items.length < response.total)
         setStatus(response.items.length ? 'success' : 'empty')
       })
       .catch((cause) => {
-        if (!active) return
-
-        setResults([])
-        setTotal(0)
+        if (!active || currentRequest !== requestId.current) return
         setStatus('error')
         setError(
           cause instanceof ApiError ? cause.message : 'Não foi possível buscar os livros agora.',
@@ -338,6 +259,7 @@ export function ExplorePage() {
 
     return () => {
       active = false
+      requestId.current += 1
     }
     // A URL é a fonte inicial da busca; novas buscas são disparadas pelo formulário.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -351,7 +273,7 @@ export function ExplorePage() {
   return (
     <div className="pb-8">
       <div className="sticky top-0 z-10 bg-surface px-6 pb-1 pt-6">
-      <header>
+        <header>
           <h1 className="font-display text-[28px] font-semibold leading-none text-content">
             Explorar Mundo
           </h1>
@@ -423,7 +345,9 @@ export function ExplorePage() {
           <section aria-label="Resultados da busca">
             <div className="mb-4 flex items-end justify-between">
               <h2 className="font-display text-[22px] font-semibold text-content">Resultados</h2>
-              <span className="text-xs text-content-muted">{total.toLocaleString('pt-BR')}</span>
+              <span className="text-xs text-content-muted">
+                {results.length.toLocaleString('pt-BR')} de {total.toLocaleString('pt-BR')}
+              </span>
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -435,6 +359,30 @@ export function ExplorePage() {
                 />
               ))}
             </div>
+
+            {loadMoreError ? (
+              <p role="alert" className="mt-4 text-center text-xs text-content-muted">
+                {loadMoreError}
+              </p>
+            ) : null}
+
+            {hasMore ? (
+              <div className="mt-6 flex justify-center">
+                <Button
+                  variant="secondary"
+                  disabled={isLoadingMore}
+                  onClick={() => void loadMore()}
+                >
+                  {isLoadingMore ? 'Carregando livros...' : 'Carregar mais livros'}
+                </Button>
+              </div>
+            ) : null}
+
+            {!hasMore && results.length > 0 ? (
+              <p className="mt-6 text-center text-xs text-content-muted">
+                Você chegou ao fim dos resultados.
+              </p>
+            ) : null}
           </section>
         ) : null}
       </div>
@@ -451,8 +399,6 @@ export function BookDetailsPage() {
   )
   const [isInLibrary, setIsInLibrary] = useState(false)
   const [libraryStatus, setLibraryStatus] = useState<'idle' | 'adding' | 'added' | 'error'>('idle')
-  const [shareStatus, setShareStatus] = useState<'idle' | 'sharing' | 'success' | 'error'>('idle')
-  const [shareError, setShareError] = useState<string | null>(null)
   const [synopsisExpanded, setSynopsisExpanded] = useState(false)
 
   useEffect(() => {
@@ -539,65 +485,6 @@ export function BookDetailsPage() {
     navigate(`/leitura/iniciar/${book.id}`)
   }
 
-  const shareBook = async () => {
-    if (!book) return
-
-    const shareUrl = window.location.href
-    const author = book.authors.length ? book.authors.join(', ') : 'Autor desconhecido'
-    const shareText = `Confira este livro no Avanum: ${book.title} — ${author}`
-
-    setShareStatus('sharing')
-    setShareError(null)
-
-    try {
-      if (navigator.share) {
-        if (book.coverUrl && navigator.canShare) {
-          try {
-            const blob = await generateBookShareImage(book)
-            const file = new File([blob], 'avanum-livro.png', { type: 'image/png' })
-
-            if (navigator.canShare({ files: [file] })) {
-              await navigator.share({
-                files: [file],
-                title: book.title,
-                text: shareText,
-              })
-              setShareStatus('idle')
-              return
-            }
-          } catch (cause) {
-            if (cause instanceof DOMException && cause.name === 'AbortError') {
-              setShareStatus('idle')
-              return
-            }
-            // Se a imagem não puder ser gerada/compartilhada, compartilha o link.
-          }
-        }
-
-        await navigator.share({ title: book.title, text: shareText, url: shareUrl })
-        setShareStatus('idle')
-        return
-      }
-
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`)
-        setShareStatus('idle')
-        setShareStatus('success')
-        setShareError('Link do livro copiado para a área de transferência.')
-        return
-      }
-
-      throw new Error('Share and clipboard APIs are unavailable')
-    } catch (cause) {
-      if (cause instanceof DOMException && cause.name === 'AbortError') {
-        setShareStatus('idle')
-        return
-      }
-
-      setShareStatus('error')
-      setShareError('Não foi possível compartilhar o livro nem copiar o link.')
-    }
-  }
 
   if (status === 'loading') {
     return (
@@ -645,15 +532,6 @@ export function BookDetailsPage() {
         </button>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Compartilhar livro"
-            onClick={() => void shareBook()}
-            className="focus-ring rounded-md p-2 text-content-muted transition-colors hover:text-accent"
-          >
-            <ShareIcon />
-          </button>
-
           <span
             aria-label={isInLibrary ? 'Livro na biblioteca' : 'Livro não adicionado à biblioteca'}
             title={isInLibrary ? 'Na biblioteca' : 'Adicionar à biblioteca'}
@@ -730,21 +608,7 @@ export function BookDetailsPage() {
             Iniciar leitura
           </Button>
 
-          {shareStatus === 'sharing' ? (
-            <p className="text-center text-xs text-content-muted">Preparando imagem...</p>
-          ) : null}
 
-          {shareStatus === 'error' ? (
-            <p role="alert" className="text-center text-xs text-content-muted">
-              {shareError}
-            </p>
-          ) : null}
-
-          {shareStatus === 'success' ? (
-            <p role="status" className="text-center text-xs text-content-muted">
-              {shareError}
-            </p>
-          ) : null}
         </div>
       </article>
     </div>
