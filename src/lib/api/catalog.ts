@@ -78,7 +78,7 @@ export const catalogApi = {
 
     const result = await apiRequest<BookSearchResult>('books-search', {
       authenticated: false,
-      query: { q: query },
+      query: { q: query, startIndex, maxResults },
     })
     writeSessionCache(cacheKey, result)
     return result
